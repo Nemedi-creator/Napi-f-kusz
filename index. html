@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="hu"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1f2937">
+<link rel="manifest" href="manifest.json">
+<title>Napi Fókusz</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#111827;color:#f3f4f6;padding-bottom:90px}
+header{padding:14px 16px;background:#1f2937;position:sticky;top:0;z-index:5}
+header h1{margin:0;font-size:18px}header small{color:#9ca3af}
+nav{display:flex;background:#1f2937;position:sticky;top:58px;z-index:5}
+nav button{flex:1;padding:12px;background:none;border:0;color:#9ca3af;font-size:15px;border-bottom:3px solid transparent}
+nav button.on{color:#34d399;border-color:#34d399}
+main{padding:12px}
+h2{font-size:15px;color:#9ca3af;margin:18px 4px 8px}
+.card{background:#1f2937;border-radius:12px;padding:12px;margin-bottom:10px;border-left:5px solid #6b7280}
+.card.p1{border-color:#ef4444}.card.p2{border-color:#f59e0b}.card.p3{border-color:#6b7280}
+.card.star{box-shadow:0 0 0 2px #34d399 inset}
+.t{font-weight:600;font-size:16px}.m{color:#9ca3af;font-size:13px;margin-top:4px}
+.b{display:inline-block;background:#374151;border-radius:8px;padding:2px 8px;font-size:12px;margin:4px 4px 0 0}
+.b.red{background:#7f1d1d}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+button.a{background:#374151;color:#f3f4f6;border:0;border-radius:8px;padding:9px 12px;font-size:14px}
+button.ok{background:#059669}
+input,select{width:100%;padding:11px;margin:5px 0;border-radius:8px;border:1px solid #374151;background:#111827;color:#f3f4f6;font-size:15px}
+#fab{position:fixed;right:16px;bottom:16px;width:56px;height:56px;border-radius:50%;border:0;background:#34d399;color:#064e3b;font-size:30px;z-index:6}
+#bar{position:fixed;left:0;right:0;bottom:0;background:#065f46;padding:12px 16px;display:none;z-index:7;justify-content:space-between;align-items:center}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:flex-end;z-index:20}
+.modal>div{background:#1f2937;width:100%;padding:16px;border-radius:16px 16px 0 0}
+</style></head><body>
+<header><h1>Napi Fókusz</h1><small id="sub"></small></header>
+<nav><button data-t="ma" class="on">Ma</button><button data-t="hi">Hiányzó</button><button data-t="at">Áttekintés</button></nav>
+<main id="main"></main>
+<button id="fab">+</button>
+<div id="bar"><span id="bt"></span><button class="a" onclick="stopTimer()">Leállít</button></div>
+<div class="modal" id="modal"><div id="mbox"></div></div>
+
+<script>
+const $=s=>document.querySelector(s);
+let S=JSON.parse(localStorage.getItem('nf')||'{"tasks":[],"last":{},"evening":"20:00"}');
+const save=()=>localStorage.setItem('nf',JSON.stringify(S));
+const pad=n=>String(n).padStart(2,'0');
+const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const today=()=>ymd(new Date());
+const tomorrow=()=>{const d=new Date();d.setDate(d.getDate()+1);return ymd(d)};
+const days=(a,b)=>Math.round((new Date(b)-new Date(a))/864e5);
+const esc=s=>(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const PN={1:'Kötelező',2:'Fontos',3:'Ráér'};
+let tab='ma';
+
+function card(t){
+  const od=days(t.date,today());
+  return `<div class="card p${t.prio} ${t.star?'star':''}">
+  <div class="t">${t.star?'★ ':''}${esc(t.title)}</div>
+  <span class="b">${PN[t.prio]}</span>${t.start?`<span class="b">⏰ ${t.start}</span>`:''}
+  ${t.postponed?`<span class="b red">${t.postponed}× halasztva</span>`:''}
+  ${od>0?`<span class="b red">${od} napja esedékes</span>`:''}
+  <div class="m">Első lépés: ${esc(t.step)}</div>
+  ${t.ifthen?`<div class="m">Ha-akkor: ${esc(t.ifthen)}</div>`:''}
+  <div class="row">
+   <button class="a ok" onclick="act('done','${t.id}')">Kész</button>
+   <button class="a" onclick="act('focus','${t.id}')">Fókusz 25'</button>
+   <button class="a" onclick="act('post','${t.id}')">Később</button>
+   ${t.date!==today()?`<button class="a" onclick="act('today','${t.id}')">Mára</button>`:''}
+   <button class="a" onclick="act('star','${t.id}')">★</button>
+   <button class="a" onclick="act('del','${t.id}')">✕</button>
+  </div></div>`;
+}
+const list=a=>a.length?a.map(card).join(''):'<div class="m" style="padding:6px 4px">Nincs.</div>';
+const undone=()=>S.tasks.filter(t=>!t.done);
+const sortT=a=>a.sort((x,y)=>(y.star?1:0)-(x.star?1:0)||x.prio-y.prio||(x.start||'99').localeCompare(y.start||'99'));
+
+function render(){
+  const td=today(),u=undone();
+  const todayU=sortT(u.filter(t=>t.date===td));
+  const backlog=u.filter(t=>t.date<td||(t.postponed>0&&t.date>td)).sort((a,b)=>a.date.localeCompare(b.date));
+  const doneToday=S.tasks.filter(t=>t.done&&t.doneAt===td).length;
+  $('#sub').textContent=`Ma kész: ${doneToday} · nyitott: ${todayU.length} · görgetett: ${backlog.length}`;
+  let h='';
+  if(tab==='ma'){
+    h=`<h2>Mai feladatok (max. 3 kiemelt ★)</h2>`+list(todayU);
+  }else if(tab==='hi'){
+    h=`<h2>Ma el nem végzett (${todayU.length})</h2>`+list(todayU)+
+      `<h2>Hosszú távon görgetett (${backlog.length})</h2>`+list(backlog);
+  }else{
+    const old=u.filter(t=>days(t.created,td)>=7);
+    const rc={};S.tasks.forEach(t=>(t.reasons||[]).forEach(r=>rc[r]=(rc[r]||0)+1));
+    h=`<h2>Heti áttekintés: 7 napnál régebbi nyitott feladatok (${old.length})</h2>`+list(old)+
+      `<h2>Halasztás okai</h2><div class="card"><div class="m">${Object.keys(rc).length?Object.entries(rc).map(([k,v])=>`${esc(k)}: ${v}`).join('<br>'):'Még nincs adat.'}</div></div>`+
+      `<h2>Beállítások</h2><div class="card"><div class="m">Esti összegzés ideje</div>
+      <input type="time" value="${S.evening}" onchange="S.evening=this.value;save()">
+      <button class="a" onclick="askPerm()">Értesítések engedélyezése</button></div>`;
+  }
+  $('#main').innerHTML=h;
+}
+
+function act(a,id){
+  const t=S.tasks.find(x=>x.id===id);if(!t)return;
+  if(a==='done'){t.done=true;t.doneAt=today()}
+  if(a==='today'){t.date=today();t.notified=false}
+  if(a==='del'){if(!confirm('Törlöd?'))return;S.tasks=S.tasks.filter(x=>x.id!==id)}
+  if(a==='star'){
+    if(!t.star&&S.tasks.filter(x=>x.star&&!x.done&&x.date===today()).length>=3){alert('Mára már van 3 kiemelt feladat. Előbb vegyél le egyet.');return}
+    t.star=!t.star}
+  if(a==='focus'){startTimer(t);return}
+  if(a==='post'){t.postponed>=3?forced(t):reason(t);return}
+  save();render();
+}
+function modal(html){$('#mbox').innerHTML=html;$('#modal').style.display='flex'}
+function closeM(){$('#modal').style.display='none'}
+function reason(t){
+  modal(`<div class="t">Miért halasztod?</div>`+
+  ['Nincs rá időm','Nem tudom, hol kezdjem','Nem akarom'].map(r=>`<div class="row"><button class="a" style="width:100%" onclick="postWith('${t.id}','${r}')">${r}</button></div>`).join(''));
+}
+function postWith(id,r){
+  const t=S.tasks.find(x=>x.id===id);
+  t.postponed++;t.reasons=(t.reasons||[]);t.reasons.push(r);
+  t.date=tomorrow();t.star=false;t.notified=false;
+  save();closeM();render();
+}
+function forced(t){
+  modal(`<div class="t">3× halasztottad. Döntened kell.</div><div class="m">${esc(t.title)}</div>
+  <div class="row"><button class="a" style="width:100%" onclick="split('${t.id}')">Kisebb lépésekre bontom</button></div>
+  <div class="row"><button class="a" style="width:100%" onclick="deleg('${t.id}')">Delegálom</button></div>
+  <div class="row"><button class="a" style="width:100%" onclick="act('del','${t.id}');closeM()">Törlöm</button></div>`);
+}
+function split(id){
+  const p=prompt('Kisebb lépések, pontosvesszővel elválasztva:');
+  if(!p)return;
+  p.split(';').map(s=>s.trim()).filter(Boolean).forEach(s=>S.tasks.push(mk({title:s,step:s,prio:2})));
+  S.tasks=S.tasks.filter(x=>x.id!==id);save();closeM();render();
+}
+function deleg(id){const t=S.tasks.find(x=>x.id===id);t.done=true;t.doneAt=today();t.delegated=true;save();closeM();render()}
+
+function mk(o){return{id:'t'+Date.now()+Math.random().toString(36).slice(2,6),title:'',step:'',ifthen:'',start:'',prio:2,date:today(),created:today(),done:false,postponed:0,reasons:[],star:false,notified:false,...o}}
+$('#fab').onclick=()=>modal(`<div class="t">Új feladat</div>
+ <input id="n_t" placeholder="Feladat">
+ <input id="n_s" placeholder="Legkisebb első lépés (kötelező)">
+ <input id="n_i" placeholder="Ha-akkor: mikor és hol csinálod?">
+ <input id="n_h" type="time">
+ <input id="n_d" type="date" value="${today()}">
+ <select id="n_p"><option value="1">Kötelező</option><option value="2" selected>Fontos</option><option value="3">Ráér</option></select>
+ <div class="row"><button class="a ok" onclick="addT()">Mentés</button><button class="a" onclick="closeM()">Mégse</button></div>`);
+function addT(){
+  const t=$('#n_t').value.trim(),s=$('#n_s').value.trim();
+  if(!t||!s){alert('A feladat és az első lépés is kell.');return}
+  S.tasks.push(mk({title:t,step:s,ifthen:$('#n_i').value.trim(),start:$('#n_h').value,date:$('#n_d').value||today(),prio:+$('#n_p').value}));
+  save();closeM();render();
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));b.classList.add('on');tab=b.dataset.t;render()});
+$('#modal').onclick=e=>{if(e.target.id==='modal')closeM()};
+
+/* Értesítések */
+function askPerm(){Notification.requestPermission().then(p=>alert(p==='granted'?'Engedélyezve.':'Nincs engedély.'))}
+function note(title,body,tag){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  navigator.serviceWorker.ready.then(r=>r.showNotification(title,{body,tag,vibrate:[200,100,200],requireInteraction:true}));
+}
+function check(){
+  const n=new Date(),td=today(),hm=pad(n.getHours())+':'+pad(n.getMinutes());
+  S.tasks.forEach(t=>{
+    if(!t.done&&t.date===td&&t.start&&t.start<=hm&&!t.notified){
+      t.notified=true;note('Ideje elkezdeni: '+t.title,'Első lépés: '+t.step+(t.ifthen?' ('+t.ifthen+')':''),t.id);
+    }
+  });
+  if(hm>=S.evening&&S.last.evening!==td){
+    S.last.evening=td;
+    const all=S.tasks.filter(t=>t.date===td||t.doneAt===td);
+    const d=all.filter(t=>t.done).length;
+    const miss=all.filter(t=>!t.done).map(t=>t.title);
+    note(`Napi összegzés: ${d}/${all.length} kész`,miss.length?'El nem végzett: '+miss.join(', '):'Minden kész!','evening');
+  }
+  if(n.getDay()===0&&n.getHours()>=19&&S.last.week!==td){
+    const old=undone().filter(t=>days(t.created,td)>=7).length;
+    S.last.week=td;
+    if(old)note('Heti áttekintés',old+' régi feladat vár döntésre.','week');
+  }
+  save();render();
+}
+setInterval(check,20000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)check()});
+
+/* Fókusztimer */
+let T=null,ti=null;
+function startTimer(t){
+  T={end:Date.now()+25*60000,mode:'work',title:t.title};
+  $('#bar').style.display='flex';clearInterval(ti);ti=setInterval(tick,1000);tick();
+}
+function tick(){
+  if(!T)return;
+  const left=T.end-Date.now();
+  if(left<=0){
+    if(T.mode==='work'){note('Munkaidő vége','5 perc szünet.','timer');T={end:Date.now()+5*60000,mode:'break',title:T.title}}
+    else{note('Szünet vége','Mehet a következő kör, vagy jelöld késznek.','timer');stopTimer();return}
+  }
+  const s=Math.max(0,Math.ceil((T.end-Date.now())/1000));
+  $('#bt').textContent=(T.mode==='work'?'Fókusz: ':'Szünet: ')+pad(Math.floor(s/60))+':'+pad(s%60)+' · '+T.title;
+}
+function stopTimer(){T=null;clearInterval(ti);$('#bar').style.display='none'}
+
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+render();check();
+</script></body></html>
